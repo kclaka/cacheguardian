@@ -30,6 +30,8 @@ class L1Cache:
         tools: list[dict[str, Any]] | None = None,
         messages: list[dict[str, Any]] | None = None,
         token_estimate: int = 0,
+        *,
+        system_in_messages: bool = False,
     ) -> L1CheckResult:
         """Check current request against cached fingerprint for this session.
 
@@ -40,6 +42,7 @@ class L1Cache:
         current_fp = compute_fingerprint(
             system=system, tools=tools, messages=messages,
             token_estimate=token_estimate,
+            system_in_messages=system_in_messages,
         )
 
         entry = self._store.get(session_id)
@@ -56,7 +59,7 @@ class L1Cache:
 
         prev_fp = entry.fingerprint
 
-        if current_fp.combined == prev_fp.combined:
+        if current_fp.combined == prev_fp.combined and current_fp.segment_labels == prev_fp.segment_labels:
             # Exact match — L3 provider cache should hit
             return L1CheckResult(
                 hit=True,
@@ -64,40 +67,43 @@ class L1Cache:
                 fingerprint=current_fp,
                 divergence=None,
                 prefix_match_depth="100% — identical to previous request",
+                reusable_segments=len(current_fp.segment_hashes),
             )
 
         # Check for prefix extension: all previous segments match, new ones
         # appended.  This is the normal case in multi-turn conversations —
         # the existing prefix is stable and new messages are appended.  The
         # API-level cache will hit for the entire prefix portion.
-        if len(current_fp.segment_hashes) > len(prev_fp.segment_hashes):
-            prefix_matches = all(
-                current_fp.segment_hashes[i] == prev_fp.segment_hashes[i]
-                for i in range(len(prev_fp.segment_hashes))
+        matching, total = compute_prefix_match_depth(prev_fp, current_fp)
+        if (matching and matching == len(prev_fp.segment_hashes) and matching < len(current_fp.segment_hashes)
+                and current_fp.segment_labels[matching].startswith("message[")):
+            new_count = len(current_fp.segment_hashes) - matching
+            return L1CheckResult(
+                hit=True,
+                is_first_request=False,
+                fingerprint=current_fp,
+                divergence=None,
+                prefix_match_depth=f"100% prefix match — {new_count} new message(s) appended",
+                reusable_segments=matching,
             )
-            if prefix_matches:
-                new_count = len(current_fp.segment_hashes) - len(prev_fp.segment_hashes)
-                return L1CheckResult(
-                    hit=True,
-                    is_first_request=False,
-                    fingerprint=current_fp,
-                    divergence=None,
-                    prefix_match_depth=f"100% prefix match — {new_count} new message(s) appended",
-                )
 
         # Real divergence detected — find where
         divergence = find_divergence(prev_fp, current_fp)
-        matching, total = compute_prefix_match_depth(prev_fp, current_fp)
 
         depth_pct = (matching / total * 100) if total > 0 else 0
         depth_str = f"{depth_pct:.0f}% — {matching}/{total} segments match (diverged at {divergence.segment_label})" if divergence else f"{depth_pct:.0f}%"
 
+        # Providers can serialize tools ahead of the system instruction. A
+        # changed tool layout cannot establish reuse of that instruction.
+        tool_change = ("tools" in prev_fp.segment_labels[matching:matching + 1]
+                       or "tools" in current_fp.segment_labels[matching:matching + 1])
         return L1CheckResult(
             hit=False,
             is_first_request=False,
             fingerprint=current_fp,
             divergence=divergence,
             prefix_match_depth=depth_str,
+            reusable_segments=0 if tool_change else matching,
         )
 
     def update(self, session_id: str, fingerprint: Fingerprint) -> None:
@@ -138,7 +144,7 @@ class _L1Entry:
 class L1CheckResult:
     """Result of an L1 cache check."""
 
-    __slots__ = ("hit", "is_first_request", "fingerprint", "divergence", "prefix_match_depth")
+    __slots__ = ("hit", "is_first_request", "fingerprint", "divergence", "prefix_match_depth", "reusable_segments")
 
     def __init__(
         self,
@@ -147,12 +153,14 @@ class L1CheckResult:
         fingerprint: Fingerprint,
         divergence: DivergencePoint | None,
         prefix_match_depth: str,
+        reusable_segments: int = 0,
     ) -> None:
         self.hit = hit
         self.is_first_request = is_first_request
         self.fingerprint = fingerprint
         self.divergence = divergence
         self.prefix_match_depth = prefix_match_depth
+        self.reusable_segments = reusable_segments
 
     def to_warning(self) -> CacheBreakWarning | None:
         """Convert a miss with divergence into a CacheBreakWarning."""

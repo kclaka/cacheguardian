@@ -125,21 +125,23 @@ def run_dry_run(client: Any, **request_kwargs: Any) -> DryRunResult:
         system=transformed_parts.get("system"),
         tools=transformed_parts.get("tools"),
         messages=transformed_parts.get("messages"),
+        system_in_messages=state.provider.get_provider() == Provider.OPENAI,
     )
 
     warnings = _cache_break_warnings(state, session, transformed_parts, l1_result)
 
-    # Estimate savings
+    # Only credit the contiguous prefix observed on the last accepted request.
+    fingerprint = l1_result.fingerprint
+    cached_tokens = sum(fingerprint.segment_token_estimates[:l1_result.reusable_segments])
     estimated_savings = 0.0
-    if l1_result.hit:
+    if cached_tokens:
         pricing = state.config.get_pricing(
             state.provider.get_provider().value, model,
         )
-        estimated_tokens = l1_result.fingerprint.token_estimate
-        estimated_savings = estimated_tokens * (pricing.base_input - pricing.cache_read) / 1_000_000
+        estimated_savings = cached_tokens * (pricing.base_input - pricing.cache_read) / 1_000_000
 
     from cacheguardian.core.logger import log_dry_run
-    log_dry_run(l1_result.hit, estimated_savings, warnings)
+    log_dry_run(l1_result.hit, estimated_savings, warnings, cached_tokens=cached_tokens)
 
     # Model recommendation (always evaluate in dry_run — explicit developer action)
     model_rec = None
@@ -160,8 +162,8 @@ def run_dry_run(client: Any, **request_kwargs: Any) -> DryRunResult:
 
     return DryRunResult(
         would_hit_cache=l1_result.hit,
-        estimated_cached_tokens=l1_result.fingerprint.token_estimate if l1_result.hit else 0,
-        estimated_uncached_tokens=0 if l1_result.hit else l1_result.fingerprint.token_estimate,
+        estimated_cached_tokens=cached_tokens,
+        estimated_uncached_tokens=fingerprint.token_estimate - cached_tokens,
         estimated_savings=estimated_savings,
         prefix_match_depth=l1_result.prefix_match_depth,
         warnings=warnings,
@@ -331,6 +333,7 @@ def _pre_request_full(
         system=transformed_parts.get("system"),
         tools=transformed_parts.get("tools"),
         messages=transformed_parts.get("messages"),
+        system_in_messages=state.provider.get_provider() == Provider.OPENAI,
     )
 
     # 4. Check the cached prefix before routing or creating a remote cache.

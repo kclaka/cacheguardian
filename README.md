@@ -333,6 +333,14 @@ Compare a prompt with the wrapped client's local request history. A dry run leav
 that history intact and skips provider API calls, Gemini cache creation, and custom
 OpenAI routing callbacks.
 
+`estimated_cached_tokens` counts matching leading segments. New or edited
+suffix tokens count toward `estimated_uncached_tokens`. For example, appending
+2,048 estimated tokens to a 1,152-token prefix gives 1,152 cached and 2,048
+uncached. Savings use the cached portion and the configured model rates.
+`would_hit_cache` describes an exact repeat or append-only extension. An edit
+can still have a reusable prefix. The provider response reports actual cache
+usage once a request completes.
+
 ```python
 import cacheguardian
 

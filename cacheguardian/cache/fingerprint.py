@@ -102,8 +102,12 @@ def _estimate_segment_tokens(content: Any) -> int:
     if isinstance(content, dict):
         if content.get("type") == "image":
             return 1568
+        if isinstance(content.get("parts"), list):
+            return sum(_estimate_segment_tokens(part) for part in content["parts"])
+        if isinstance(content.get("text"), str):
+            return len(content["text"]) // 4
         # Message dict — inspect content field
-        inner = content.get("content", "")
+        inner = content.get("content")
         if isinstance(inner, str):
             return len(inner) // 4
         if isinstance(inner, list):
@@ -130,6 +134,8 @@ def compute_fingerprint(
     tools: list[dict[str, Any]] | None = None,
     messages: list[dict[str, Any]] | None = None,
     token_estimate: int = 0,
+    *,
+    system_in_messages: bool = False,
 ) -> Fingerprint:
     """Compute a rolling hash fingerprint for the given prompt segments.
 
@@ -145,7 +151,10 @@ def compute_fingerprint(
     for label, content in segments:
         segment_hashes.append(hash_segment(content))
         segment_labels.append(label)
-        segment_token_estimates.append(_estimate_segment_tokens(content))
+        # OpenAI's first system message is also a separate session identity
+        # segment. Its tokens belong to its actual position in the messages.
+        tokens = 0 if system_in_messages and label == "system" else _estimate_segment_tokens(content)
+        segment_token_estimates.append(tokens)
 
     # Combined fingerprint: hash of all segment hashes concatenated
     combined_input = ":".join(segment_hashes)
@@ -179,7 +188,7 @@ def find_divergence(
         prev_hash = prev.segment_hashes[i] if i < len(prev.segment_hashes) else "<missing>"
         curr_hash = curr.segment_hashes[i] if i < len(curr.segment_hashes) else "<missing>"
 
-        if prev_hash != curr_hash:
+        if prev_hash != curr_hash or prev.segment_labels[i:i + 1] != curr.segment_labels[i:i + 1]:
             label = (
                 curr.segment_labels[i]
                 if i < len(curr.segment_labels)
@@ -202,7 +211,7 @@ def compute_prefix_match_depth(prev: Fingerprint, curr: Fingerprint) -> tuple[in
     total = max(len(prev.segment_hashes), len(curr.segment_hashes))
     matching = 0
     for i in range(min(len(prev.segment_hashes), len(curr.segment_hashes))):
-        if prev.segment_hashes[i] == curr.segment_hashes[i]:
+        if prev.segment_hashes[i] == curr.segment_hashes[i] and prev.segment_labels[i] == curr.segment_labels[i]:
             matching += 1
         else:
             break
