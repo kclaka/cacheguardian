@@ -93,6 +93,7 @@ def test_strict_gemini_rejection_precedes_cache_creation(monkeypatch):
 
 def test_strict_sync_stream_tracks_only_opened_streams():
     manager = MagicMock()
+    manager.__enter__.return_value = object()
     start = Mock(return_value=manager)
     client = cacheguardian.wrap(AnthropicClient(Mock(), start), strict_mode=True)
     client.messages.stream(**request("never opened"))
@@ -106,10 +107,12 @@ def test_strict_sync_stream_tracks_only_opened_streams():
         pass
     assert start.call_count == 2
     assert manager.__exit__.call_count == 1
+    assert cacheguardian.usage(client).totals.request_count == 1
 
 
 async def test_strict_async_stream_preserves_the_sdk_context_manager_protocol():
     manager = MagicMock()
+    manager.__aenter__.return_value = object()
     start = Mock(return_value=manager)
     client = cacheguardian.wrap(AsyncAnthropicClient(AsyncMock(), start), strict_mode=True)
     async with client.messages.stream(**request("accepted")) as stream:
@@ -119,3 +122,4 @@ async def test_strict_async_stream_preserves_the_sdk_context_manager_protocol():
             pass
     start.assert_called_once()
     manager.__aexit__.assert_awaited_once()
+    assert cacheguardian.usage(client).totals.request_count == 1

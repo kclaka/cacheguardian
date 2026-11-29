@@ -218,16 +218,14 @@ def _wrap_anthropic_sync(client: Any, state: CacheGuardState) -> None:
         original_stream = client.messages.stream
 
         @contextmanager
-        def strict_stream(**kwargs: Any) -> Iterator[Any]:
+        def guarded_stream(**kwargs: Any) -> Iterator[Any]:
             kwargs, session, result = _pre_request_full(state, kwargs)
             with original_stream(**kwargs) as stream:
                 _remember_prefix(state, session, kwargs, result)
-                yield stream
-
-        def guarded_stream(**kwargs: Any) -> Any:
-            if state.config.strict_mode:
-                return strict_stream(**kwargs)
-            return original_stream(**_pre_request(state, kwargs))
+                try:
+                    yield stream
+                finally:
+                    _record_stream_usage(state, session, stream)
 
         client.messages.stream = guarded_stream
 
@@ -285,21 +283,6 @@ def _run_pipeline(state: CacheGuardState, kwargs: dict[str, Any], original_fn: A
         time.sleep(jitter_ms / 1000)
 
     return response
-
-
-def _pre_request(state: CacheGuardState, kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Run pre-request transforms only (for streaming)."""
-    parts = state.provider.extract_request_parts(kwargs)
-    model = parts.get("model", "")
-
-    session = state.sessions.get_or_create(
-        provider=state.provider.get_provider(),
-        model=model,
-        system=parts.get("system"),
-        tools=parts.get("tools"),
-    )
-
-    return state.provider.intercept_request(kwargs, session)
 
 
 def _cache_break_warnings(
@@ -377,6 +360,29 @@ def _remember_prefix(
     state.l1.update(session.session_id, result.fingerprint)
 
 
+def _record_stream_usage(state: CacheGuardState, session: SessionState, stream: Any) -> None:
+    try:
+        snapshot = getattr(stream, "current_message_snapshot", None)
+    except AssertionError:
+        # Anthropic exposes a snapshot only after the first message_start event.
+        snapshot = None
+    _record_usage(state, session, snapshot)
+
+
+def _record_usage(state: CacheGuardState, session: SessionState, response: Any) -> CacheMetrics:
+    metrics = state.provider.extract_metrics(response, session.model)
+    state.sessions.record_request(
+        session,
+        input_tokens=metrics.uncached_tokens,
+        cached_tokens=metrics.cached_tokens,
+        cache_write_tokens=metrics.cache_write_tokens,
+        output_tokens=metrics.output_tokens,
+        cost_actual=metrics.estimated_cost_actual,
+        cost_without_cache=metrics.estimated_cost_without_cache,
+    )
+    return metrics
+
+
 def _post_request(
     state: CacheGuardState,
     kwargs: dict[str, Any],
@@ -387,19 +393,7 @@ def _post_request(
     """Post-request: extract metrics, update L1/L2, log."""
     parts = state.provider.extract_request_parts(kwargs)
     model = parts.get("model", "")
-
-    metrics = state.provider.extract_metrics(response, model)
-
-    # Update session
-    state.sessions.record_request(
-        session,
-        input_tokens=metrics.uncached_tokens,
-        cached_tokens=metrics.cached_tokens,
-        cache_write_tokens=metrics.cache_write_tokens,
-        output_tokens=metrics.output_tokens,
-        cost_actual=metrics.estimated_cost_actual,
-        cost_without_cache=metrics.estimated_cost_without_cache,
-    )
+    metrics = _record_usage(state, session, response)
     state.sessions.update_hashes(
         session,
         system=parts.get("system"),
