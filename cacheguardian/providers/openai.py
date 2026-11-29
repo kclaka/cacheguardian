@@ -34,7 +34,7 @@ class OpenAIProvider(CacheProvider):
     def get_provider(self) -> Provider:
         return Provider.OPENAI
 
-    def intercept_request(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+    def prepare_request(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
         """Apply OpenAI-specific cache optimizations."""
         kwargs = copy.copy(kwargs)
 
@@ -46,22 +46,23 @@ class OpenAIProvider(CacheProvider):
         if self.config.auto_fix and "messages" in kwargs:
             kwargs["messages"] = reorder_static_first(kwargs["messages"])
 
-        # 3. Add prompt_cache_key for routing
-        if self.config.auto_fix and "prompt_cache_key" not in kwargs:
-            cache_key = self._derive_cache_key(kwargs, session)
-            if cache_key:
-                kwargs["prompt_cache_key"] = cache_key
-
-        # 4. Set prompt_cache_retention based on request frequency
+        # 3. Set prompt_cache_retention based on request frequency
         if self.config.auto_fix and "prompt_cache_retention" not in kwargs:
             avg_interval = session.average_request_interval_seconds()
             if avg_interval is not None and avg_interval > 600:
                 kwargs["prompt_cache_retention"] = "24h"
 
-        # 5. Pad system content to next 128-token cache bucket boundary
+        # 4. Pad system content to next 128-token cache bucket boundary
         if self.config.auto_fix and "messages" in kwargs:
             kwargs["messages"] = self._pad_system_to_bucket(kwargs["messages"])
 
+        return kwargs
+
+    def prepare_to_send(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+        if self.config.auto_fix and "prompt_cache_key" not in kwargs:
+            cache_key = self._derive_cache_key(kwargs, session)
+            if cache_key:
+                kwargs["prompt_cache_key"] = cache_key
         return kwargs
 
     def extract_metrics(self, response: Any, model: str) -> CacheMetrics:

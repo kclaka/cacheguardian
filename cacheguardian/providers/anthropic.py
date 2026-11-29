@@ -44,7 +44,7 @@ class AnthropicProvider(CacheProvider):
     def get_provider(self) -> Provider:
         return Provider.ANTHROPIC
 
-    def intercept_request(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+    def prepare_request(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
         """Apply Anthropic-specific cache optimizations."""
         kwargs = copy.copy(kwargs)
 

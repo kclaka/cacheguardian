@@ -27,25 +27,31 @@ class SessionTracker:
         system: Any = None,
         tools: list[dict[str, Any]] | None = None,
         session_id: str | None = None,
+        *,
+        persist: bool = True,
     ) -> SessionState:
         """Get an existing session or create a new one.
 
         If no explicit session_id is provided, one is derived from the
-        provider + model + system prompt hash.
+        provider + model + system prompt hash. With persist=False a missing
+        session is returned for inspection without being added to the tracker.
         """
         if session_id is None:
             session_id = self._derive_session_id(provider, model, system)
 
-        if session_id not in self._sessions:
-            self._sessions[session_id] = SessionState(
+        session = self._sessions.get(session_id)
+        if session is None:
+            session = SessionState(
                 session_id=session_id,
                 provider=provider,
                 model=model,
                 system_hash=hash_segment(system) if system else None,
                 tools_hash=hash_segment(tools) if tools else None,
             )
+            if persist:
+                self._sessions[session_id] = session
 
-        return self._sessions[session_id]
+        return session
 
     def record_request(
         self,
