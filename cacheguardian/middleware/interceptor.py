@@ -200,8 +200,8 @@ def _wrap_anthropic_sync(client: Any, state: CacheGuardState) -> None:
 
         @contextmanager
         def strict_stream(**kwargs: Any) -> Iterator[Any]:
-            kwargs, session, result = _pre_request_full(state, kwargs)
-            with original_stream(**kwargs) as stream:
+            kwargs, wire_kwargs, session, result = _pre_request_full(state, kwargs)
+            with original_stream(**wire_kwargs) as stream:
                 _remember_prefix(state, session, kwargs, result)
                 yield stream
 
@@ -236,10 +236,10 @@ def _wrap_gemini_sync(client: Any, state: CacheGuardState) -> None:
 def _run_pipeline(state: CacheGuardState, kwargs: dict[str, Any], original_fn: Any) -> Any:
     """The full L1 → transform → L3 → metrics pipeline."""
     # Pre-request: L1 check + transforms
-    kwargs, session, l1_result = _pre_request_full(state, kwargs)
+    kwargs, wire_kwargs, session, l1_result = _pre_request_full(state, kwargs)
 
     # Call the original SDK method (L3)
-    response = original_fn(**kwargs)
+    response = original_fn(**wire_kwargs)
 
     # Post-request: metrics + logging
     _post_request(state, kwargs, response, session, l1_result)
@@ -301,7 +301,7 @@ def _cache_break_warnings(
 
 def _pre_request_full(
     state: CacheGuardState, kwargs: dict[str, Any],
-) -> tuple[dict[str, Any], SessionState, L1CheckResult]:
+) -> tuple[dict[str, Any], dict[str, Any], SessionState, L1CheckResult]:
     """Full pre-request: transforms + L1 check + diff.
 
     Transforms are applied BEFORE the L1 check so that L1 fingerprints the
@@ -346,7 +346,9 @@ def _pre_request_full(
         max_tokens = kwargs.get("max_tokens")
         _check_model_recommendation(state, model, transformed_parts, max_tokens)
 
-    return state.provider.prepare_to_send(kwargs, session), session, l1_result
+    # Keep the full logical prefix for future diffs even when Gemini sends
+    # only a cache reference and the new suffix over the wire.
+    return kwargs, state.provider.prepare_to_send(kwargs, session), session, l1_result
 
 
 def _remember_prefix(

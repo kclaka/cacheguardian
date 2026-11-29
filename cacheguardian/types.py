@@ -91,6 +91,14 @@ class CacheMetrics:
     l1_predicted_hit: Optional[bool] = None
 
 
+@dataclass(frozen=True)
+class GeminiCacheBinding:
+    name: str
+    prefix_digest: str
+    content_count: int
+    expires_at: float  # local monotonic deadline
+
+
 @dataclass
 class SessionState:
     """Tracks the state of a conversation session."""
@@ -126,6 +134,7 @@ class SessionState:
 
     # Last request kwargs (for diffing)
     last_request_kwargs: Optional[dict[str, Any]] = None
+    gemini_cache_binding: Optional[GeminiCacheBinding] = None
 
     @property
     def cache_hit_rate(self) -> float:
