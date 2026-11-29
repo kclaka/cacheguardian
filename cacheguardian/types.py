@@ -154,6 +154,14 @@ class CacheBreakWarning:
     suggestion: str = ""
 
 
+class CacheBreakError(RuntimeError):
+    """A wrapped request would change the previously accepted session prefix."""
+
+    def __init__(self, warnings: list[CacheBreakWarning]) -> None:
+        self.warnings = tuple(warnings)
+        super().__init__(", ".join(warning.reason for warning in warnings))
+
+
 @dataclass
 class CostEstimate:
     """Cost breakdown for a request."""
