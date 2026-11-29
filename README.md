@@ -364,6 +364,30 @@ Zero cost. Instant feedback. Iterate on your prompt structure before spending a 
 
 ---
 
+## Usage reports
+
+Call `cacheguardian.usage(client)` on a wrapped sync or async client to read its
+aggregate totals and one row per recorded session. The snapshot contains session
+IDs, provider and model names, token counts, and estimated costs in USD.
+
+```python
+import json
+from dataclasses import asdict
+
+report = cacheguardian.usage(client)
+print(report.totals.request_count, report.totals.estimated_savings)
+for session in report.sessions:
+    print(session.model, session.totals.cache_hit_rate)
+payload = json.dumps(asdict(report))
+```
+
+The hit rate divides cached read tokens by all input tokens, including cache
+writes. Savings can be negative when writing a cache costs more than the
+discount earned so far. Reports reflect requests recorded by this client
+in this process. Dry runs and failed requests add no usage. A response without
+usage metadata can contribute a request count with zero tokens. Anthropic's
+`messages.stream()` context manager currently records no usage totals.
+
 ## Configuration
 
 ```python
