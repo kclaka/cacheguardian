@@ -13,6 +13,7 @@ from cacheguardian.middleware.interceptor import (
     _GUARD_ATTR,
     _post_request,
     _pre_request_full,
+    _record_stream_usage,
     _remember_prefix,
 )
 from cacheguardian.types import Provider
@@ -46,7 +47,7 @@ def _wrap_anthropic_async(client: Any, state: CacheGuardState) -> None:
 
     client.messages.create = guarded_create
 
-    if state.config.strict_mode and hasattr(client.messages, "stream"):
+    if hasattr(client.messages, "stream"):
         original_stream = client.messages.stream
 
         @asynccontextmanager
@@ -54,7 +55,10 @@ def _wrap_anthropic_async(client: Any, state: CacheGuardState) -> None:
             kwargs, session, result = await asyncio.to_thread(_pre_request_full, state, kwargs)
             async with original_stream(**kwargs) as stream:
                 _remember_prefix(state, session, kwargs, result)
-                yield stream
+                try:
+                    yield stream
+                finally:
+                    await asyncio.to_thread(_record_stream_usage, state, session, stream)
 
         client.messages.stream = guarded_stream
 

@@ -384,9 +384,13 @@ payload = json.dumps(asdict(report))
 The hit rate divides cached read tokens by all input tokens, including cache
 writes. Savings can be negative when writing a cache costs more than the
 discount earned so far. Reports reflect requests recorded by this client
-in this process. Dry runs and failed requests add no usage. A response without
-usage metadata can contribute a request count with zero tokens. Anthropic's
-`messages.stream()` context manager currently records no usage totals.
+in this process. Dry runs and requests that fail to open add no usage. A response
+without usage metadata contributes a request count with zero tokens.
+
+For Anthropic's sync and async `messages.stream()`, usage appears when the
+context exits. Reading the full stream records the final token counts. Closing
+early records only the usage Anthropic has reported through the last event you
+read. An opened stream with no events read counts as one request with zero tokens.
 
 ## Configuration
 
