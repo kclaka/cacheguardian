@@ -65,12 +65,27 @@ def wrap_client(client: Any, **kwargs: Any) -> Any:
     methods (messages.create for Anthropic, chat.completions.create for OpenAI,
     models.generate_content for Gemini).
     """
+    existing = getattr(client, _GUARD_ATTR, None)
+    if isinstance(existing, CacheGuardState) and existing.provider.get_provider() == Provider.GEMINI:
+        return client
+
     config = _build_config(kwargs)
-    setup_logging(config.log_level)
 
     provider_impl = _detect_provider(client, config)
     is_async = _is_async_client(client)
 
+    aio = None
+    if provider_impl.get_provider() == Provider.GEMINI and not is_async:
+        from cacheguardian.providers.gemini import GeminiProvider
+
+        aio = getattr(client, "aio", None)
+        aio_state = getattr(aio, _GUARD_ATTR, None)
+        if isinstance(aio_state, CacheGuardState) and isinstance(aio_state.provider, GeminiProvider):
+            # The async view was wrapped first. Keep its sessions and in-flight promotions.
+            aio_state.provider.gemini_client = client
+            return _wrap_sync_client(client, aio_state)
+
+    setup_logging(config.log_level)
     l1 = L1Cache()
     l2 = L2Cache(config.l2_backend)
     sessions = SessionTracker()
@@ -85,9 +100,11 @@ def wrap_client(client: Any, **kwargs: Any) -> Any:
         differ=differ,
     )
 
-    if is_async:
+    if is_async or aio is not None:
         from cacheguardian.middleware.async_interceptor import wrap_async_client
-        return wrap_async_client(client, state)
+        if is_async:
+            return wrap_async_client(client, state)
+        wrap_async_client(aio, state)
 
     return _wrap_sync_client(client, state)
 
@@ -200,8 +217,8 @@ def _wrap_anthropic_sync(client: Any, state: CacheGuardState) -> None:
 
         @contextmanager
         def strict_stream(**kwargs: Any) -> Iterator[Any]:
-            kwargs, wire_kwargs, session, result = _pre_request_full(state, kwargs)
-            with original_stream(**wire_kwargs) as stream:
+            kwargs, session, result = _pre_request_full(state, kwargs)
+            with original_stream(**kwargs) as stream:
                 _remember_prefix(state, session, kwargs, result)
                 yield stream
 
@@ -236,10 +253,10 @@ def _wrap_gemini_sync(client: Any, state: CacheGuardState) -> None:
 def _run_pipeline(state: CacheGuardState, kwargs: dict[str, Any], original_fn: Any) -> Any:
     """The full L1 → transform → L3 → metrics pipeline."""
     # Pre-request: L1 check + transforms
-    kwargs, wire_kwargs, session, l1_result = _pre_request_full(state, kwargs)
+    kwargs, session, l1_result = _pre_request_full(state, kwargs)
 
     # Call the original SDK method (L3)
-    response = original_fn(**wire_kwargs)
+    response = original_fn(**state.provider.prepare_to_send(kwargs, session))
 
     # Post-request: metrics + logging
     _post_request(state, kwargs, response, session, l1_result)
@@ -301,7 +318,7 @@ def _cache_break_warnings(
 
 def _pre_request_full(
     state: CacheGuardState, kwargs: dict[str, Any],
-) -> tuple[dict[str, Any], dict[str, Any], SessionState, L1CheckResult]:
+) -> tuple[dict[str, Any], SessionState, L1CheckResult]:
     """Full pre-request: transforms + L1 check + diff.
 
     Transforms are applied BEFORE the L1 check so that L1 fingerprints the
@@ -346,9 +363,8 @@ def _pre_request_full(
         max_tokens = kwargs.get("max_tokens")
         _check_model_recommendation(state, model, transformed_parts, max_tokens)
 
-    # Keep the full logical prefix for future diffs even when Gemini sends
-    # only a cache reference and the new suffix over the wire.
-    return kwargs, state.provider.prepare_to_send(kwargs, session), session, l1_result
+    # The caller prepares the wire request with its own sync or async transport.
+    return kwargs, session, l1_result
 
 
 def _remember_prefix(

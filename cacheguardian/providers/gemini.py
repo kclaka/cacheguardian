@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import hashlib
@@ -9,6 +10,7 @@ import inspect
 import json
 import logging
 import time
+from dataclasses import dataclass
 from threading import Lock
 from typing import Any, Optional
 
@@ -26,6 +28,15 @@ _CACHE_FIELDS = {
     "system_instruction": "system_instruction", "systemInstruction": "system_instruction",
     "tools": "tools", "tool_config": "tool_config", "toolConfig": "tool_config",
 }
+
+
+@dataclass(frozen=True)
+class _CachePromotion:
+    prefix: dict[str, Any]
+    digest: str
+    content_count: int
+    ttl: int
+    expires_at: float
 
 
 class GeminiProvider(CacheProvider):
@@ -48,9 +59,10 @@ class GeminiProvider(CacheProvider):
         super().__init__(config)
         self._metrics = MetricsCollector(config)
         self._promoter = CachePromoter(config)
-        self._gemini_client = gemini_client
+        self.gemini_client = gemini_client
         self._registry = registry or CacheRegistry()
         self._promotion_lock = Lock()
+        self._registry_lock = Lock()
 
     def get_provider(self) -> Provider:
         return Provider.GEMINI
@@ -82,36 +94,68 @@ class GeminiProvider(CacheProvider):
         return kwargs
 
     def prepare_to_send(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
-        config = kwargs["config"]
-        if (not self.config.auto_fix or self._gemini_client is None or session.request_count < 3
-                or config.get("cached_content") or config.get("cachedContent")):
+        if not self._acquire_cache_lock(kwargs, session):
             return kwargs
+        try:
+            plan = self._plan_prefix_cache(kwargs, session, self._active_binding(session))
+            if isinstance(plan, _CachePromotion):
+                name = self._create_explicit_cache(kwargs["model"], plan)
+                return self._finish_promotion(kwargs, session, plan, name)
+            return plan
+        finally:
+            self._promotion_lock.release()
+
+    async def prepare_to_send_async(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+        if not self._acquire_cache_lock(kwargs, session):
+            return kwargs
+        try:
+            plan = await asyncio.to_thread(
+                self._plan_prefix_cache, kwargs, session, self._active_binding(session),
+            )
+            if not isinstance(plan, _CachePromotion):
+                return plan
+            name = await self._create_explicit_cache_async(kwargs["model"], plan)
+            if not name:
+                return kwargs
+            # Once Gemini allocates the cache, persist and bind it before releasing the lock.
+            finish = asyncio.create_task(asyncio.to_thread(self._finish_promotion, kwargs, session, plan, name))
+            try:
+                return await asyncio.shield(finish)
+            except asyncio.CancelledError:
+                await finish
+                raise
+        finally:
+            self._promotion_lock.release()
+
+    def _acquire_cache_lock(self, kwargs: dict[str, Any], session: SessionState) -> bool:
+        config = kwargs["config"]
+        if (not self.config.auto_fix or self.gemini_client is None or session.request_count < 3
+                or config.get("cached_content") or config.get("cachedContent")):
+            return False
         # A live Python tool needs the SDK's local dispatcher. Per-call HTTP
         # overrides may target a different backend from the cache client.
         if config.get("http_options") or config.get("httpOptions") or any(
             not isinstance(tool, dict) and not callable(getattr(tool, "model_dump", None))
             for tool in config.get("tools") or ()
         ):
-            return kwargs
+            return False
         # Other requests can send their full prompt while a cache is provisioned.
-        if not self._promotion_lock.acquire(blocking=False):
-            return kwargs
-        try:
-            return self._use_prefix_cache(kwargs, session)
-        finally:
-            self._promotion_lock.release()
+        return self._promotion_lock.acquire(blocking=False)
 
-    def _use_prefix_cache(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
-        config = kwargs["config"]
-        contents = kwargs.get("contents")
-        turns = _explicit_turns(contents)
+    def _active_binding(self, session: SessionState) -> GeminiCacheBinding | None:
         binding = session.gemini_cache_binding
-        now = time.monotonic()
-        if binding is not None and now >= binding.expires_at:
+        if binding and (time.monotonic() >= binding.expires_at or binding.name not in self._registry):
             session.gemini_cache_binding = None
             session.gemini_cache_name = None
-            binding = None
+            return None
+        return binding
 
+    def _plan_prefix_cache(
+        self, kwargs: dict[str, Any], session: SessionState, binding: GeminiCacheBinding | None,
+    ) -> dict[str, Any] | _CachePromotion:
+        """Return the wire request or a prefix ready to provision on either transport."""
+        config = kwargs["config"]
+        turns = _explicit_turns(kwargs.get("contents"))
         # Snapshot precisely the values we will send to caches.create. Keep
         # whitespace and all schema keys when checking an external cache ID.
         prefix = {}
@@ -149,18 +193,10 @@ class GeminiProvider(CacheProvider):
             decision = self._promoter.evaluate_gemini_explicit(session, tokens, ttl_hours=ttl / 3600)
             if not decision.should_promote:
                 return kwargs
-            name = self._create_explicit_cache(kwargs["model"], session, prefix, ttl)
-            if not name:
-                return kwargs
-            binding = GeminiCacheBinding(name, digest, count, now + ttl)
-            session.gemini_cache_binding = binding
-            session.gemini_cache_name = name
-        elif binding.prefix_digest != digest:
+            return _CachePromotion(prefix, digest, count, ttl, time.monotonic() + ttl)
+        if binding.prefix_digest != digest:
             return kwargs
-
-        wire_config = {key: value for key, value in config.items() if key not in _CACHE_FIELDS}
-        wire_config["cached_content"] = binding.name
-        return {**kwargs, "config": wire_config, "contents": turns[count:] if count else contents}
+        return _cached_request(kwargs, binding)
 
     def extract_metrics(self, response: Any, model: str) -> CacheMetrics:
         return self._metrics.extract_gemini(response, model)
@@ -196,22 +232,56 @@ class GeminiProvider(CacheProvider):
 
         Returns the number of caches cleaned up.
         """
-        if not self._gemini_client:
+        delete = self._cache_method("delete", asynchronous=False)
+        if delete is None:
             return 0
 
-        stale = self._registry.get_stale_entries(max_age_hours)
         cleaned = 0
-
-        for entry in stale:
+        for name in self._stale_cache_names(max_age_hours):
             try:
-                self._gemini_client.caches.delete(entry["cache_name"])
-                self._registry.remove(entry["cache_name"])
-                logger.info("Cleaned up stale Gemini cache: %s", entry["cache_name"])
-                cleaned += 1
+                delete(name=name)
             except Exception as e:
-                logger.warning("Failed to clean up cache %s: %s", entry["cache_name"], e)
-
+                if getattr(e, "code", None) != 404:
+                    logger.warning("Failed to clean up cache %s: %s", name, e)
+                    continue
+            self._remove_cache(name)
+            cleaned += 1
         return cleaned
+
+    async def cleanup_stale_caches_async(self, max_age_hours: float = 2.0) -> int:
+        """Delete stale caches through the native async client."""
+        delete = self._cache_method("delete", asynchronous=True)
+        if delete is None:
+            return 0
+        cleaned = 0
+        for name in await asyncio.to_thread(self._stale_cache_names, max_age_hours):
+            try:
+                await delete(name=name)
+            except Exception as e:
+                if getattr(e, "code", None) != 404:
+                    logger.warning("Failed to clean up cache %s: %s", name, e)
+                    continue
+            await asyncio.to_thread(self._remove_cache, name)
+            cleaned += 1
+        return cleaned
+
+    def _stale_cache_names(self, max_age_hours: float) -> list[str]:
+        with self._registry_lock:
+            return [e["cache_name"] for e in self._registry.get_stale_entries(max_age_hours)]
+
+    def _remove_cache(self, name: str) -> None:
+        with self._registry_lock:
+            self._registry.remove(name)
+        logger.info("Cleaned up stale Gemini cache: %s", name)
+
+    def _cache_method(self, name: str, *, asynchronous: bool) -> Any:
+        client = self.gemini_client
+        if asynchronous:
+            client = getattr(client, "aio", client)
+        method = getattr(getattr(client, "caches", None), name, None)
+        if callable(method) and inspect.iscoroutinefunction(method) == asynchronous:
+            return method
+        return None
 
     @staticmethod
     def _get_config_dict(kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -235,38 +305,41 @@ class GeminiProvider(CacheProvider):
                 result[field_name] = val
         return result
 
-    def _create_explicit_cache(
-        self, model: str, session: SessionState, prefix: dict[str, Any], ttl_seconds: int,
-    ) -> str | None:
-        """Create an explicit CachedContent on Gemini."""
+    def _create_explicit_cache(self, model: str, plan: _CachePromotion) -> str | None:
+        create = self._cache_method("create", asynchronous=False)
+        if create is None:
+            return None
         try:
-            from google.genai import types
-
-            create = self._gemini_client.caches.create
-            if inspect.iscoroutinefunction(create):
-                # This synchronous provisioning hook runs in a worker for async
-                # clients. Leave their loop-owned cache transport to the SDK.
-                return None
-            cache = create(
-                model=model, config=types.CreateCachedContentConfig(**prefix, ttl=f"{ttl_seconds}s"),
-            )
-            if not isinstance(cache.name, str) or not cache.name:
-                return None
-
-            # Register in safety lock
-            self._registry.add(
-                cache_name=cache.name,
-                model=session.model,
-                session_id=session.session_id,
-                ttl_seconds=ttl_seconds,
-            )
-
-            logger.info("Created Gemini explicit cache: %s (TTL: %ds)", cache.name, ttl_seconds)
-            return cache.name
-
+            cache = create(model=model, config=_create_config(plan.prefix, plan.ttl))
+            return getattr(cache, "name", None)
         except Exception as e:
             logger.warning("Failed to create Gemini explicit cache: %s", e)
             return None
+
+    async def _create_explicit_cache_async(self, model: str, plan: _CachePromotion) -> str | None:
+        create = self._cache_method("create", asynchronous=True)
+        if create is None:
+            return None
+        try:
+            config = await asyncio.to_thread(_create_config, plan.prefix, plan.ttl)
+            cache = await create(model=model, config=config)
+            return getattr(cache, "name", None)
+        except Exception as e:
+            logger.warning("Failed to create Gemini explicit cache: %s", e)
+            return None
+
+    def _finish_promotion(
+        self, kwargs: dict[str, Any], session: SessionState, plan: _CachePromotion, name: str | None,
+    ) -> dict[str, Any]:
+        if not isinstance(name, str) or not name:
+            return kwargs
+        with self._registry_lock:
+            self._registry.add(name, session.model, session.session_id, plan.ttl)
+        binding = GeminiCacheBinding(name, plan.digest, plan.content_count, plan.expires_at)
+        session.gemini_cache_binding = binding
+        session.gemini_cache_name = name
+        logger.info("Created Gemini explicit cache: %s (TTL: %ds)", name, plan.ttl)
+        return _cached_request(kwargs, binding)
 
     def _calculate_optimal_ttl(self, avg_interval_seconds: float | None) -> int:
         """Calculate optimal TTL to minimize storage while avoiding expiry."""
@@ -279,6 +352,22 @@ class GeminiProvider(CacheProvider):
         max_ttl = 86400
         # Floor at 5 minutes
         return max(300, min(min_ttl, max_ttl))
+
+
+def _create_config(prefix: dict[str, Any], ttl: int) -> Any:
+    from google.genai import types
+    return types.CreateCachedContentConfig(**prefix, ttl=f"{ttl}s")
+
+
+def _cached_request(kwargs: dict[str, Any], binding: GeminiCacheBinding) -> dict[str, Any]:
+    if time.monotonic() >= binding.expires_at:
+        return kwargs
+    config = {key: value for key, value in kwargs["config"].items() if key not in _CACHE_FIELDS}
+    config["cached_content"] = binding.name
+    contents = kwargs.get("contents")
+    if binding.content_count:
+        contents = contents[binding.content_count:]
+    return {**kwargs, "config": config, "contents": contents}
 
 
 def _explicit_turns(contents: Any) -> list[Any]:

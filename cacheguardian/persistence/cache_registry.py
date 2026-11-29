@@ -74,6 +74,9 @@ class CacheRegistry:
     def get_all(self) -> list[dict[str, Any]]:
         return list(self._data.values())
 
+    def __contains__(self, cache_name: str) -> bool:
+        return cache_name in self._data
+
     def get_by_session(self, session_id: str) -> list[dict[str, Any]]:
         return [e for e in self._data.values() if e["session_id"] == session_id]
 

@@ -51,8 +51,8 @@ def _wrap_anthropic_async(client: Any, state: CacheGuardState) -> None:
 
         @asynccontextmanager
         async def guarded_stream(**kwargs: Any) -> AsyncIterator[Any]:
-            kwargs, wire_kwargs, session, result = await asyncio.to_thread(_pre_request_full, state, kwargs)
-            async with original_stream(**wire_kwargs) as stream:
+            kwargs, session, result = await asyncio.to_thread(_pre_request_full, state, kwargs)
+            async with original_stream(**kwargs) as stream:
                 _remember_prefix(state, session, kwargs, result)
                 yield stream
 
@@ -97,11 +97,12 @@ async def _run_async_pipeline(
     to avoid blocking the event loop.
     """
     # Pre-request: run diff/transforms off the event loop
-    kwargs, wire_kwargs, session, l1_result = await asyncio.to_thread(
+    kwargs, session, l1_result = await asyncio.to_thread(
         _pre_request_full, state, kwargs
     )
 
     # Call the original async SDK method (L3)
+    wire_kwargs = await state.provider.prepare_to_send_async(kwargs, session)
     response = await original_fn(**wire_kwargs)
 
     # Post-request: run metrics/logging off the event loop
