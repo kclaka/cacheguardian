@@ -96,13 +96,18 @@ def log_promotion(provider: str, token_count: int, ttl: str) -> None:
     console.print(text)
 
 
-def log_dry_run(would_hit: bool, savings: float, warnings: list[CacheBreakWarning]) -> None:
+def log_dry_run(
+    would_hit: bool, savings: float, warnings: list[CacheBreakWarning], *, cached_tokens: int = 0,
+) -> None:
     """Log dry-run results."""
     text = Text()
     text.append("[cacheguardian] ", style="bold cyan")
     text.append("DRY RUN", style="bold blue")
     if would_hit:
         text.append(" — would HIT cache", style="green")
+        text.append(f" | Estimated savings: ${savings:.4f}", style="green")
+    elif cached_tokens:
+        text.append(f" — prefix changed | {cached_tokens:,} reusable tokens", style="yellow")
         text.append(f" | Estimated savings: ${savings:.4f}", style="green")
     else:
         text.append(" — would MISS cache", style="yellow")

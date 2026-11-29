@@ -176,11 +176,14 @@ class GeminiProvider(CacheProvider):
         if caller_cache:
             system = {"cached_content": caller_cache, "system_instruction": system}
         tools = config.get("tools", kwargs.get("tools"))
+        contents = kwargs.get("contents")
+        if contents is not None and not isinstance(contents, (list, tuple)):
+            contents = [contents]
         return {
             "model": kwargs.get("model", ""),
             "system": _fingerprint_value(system),
             "tools": _fingerprint_value(tools),
-            "messages": kwargs.get("contents"),
+            "messages": _fingerprint_value(contents),
         }
 
     def get_min_cache_tokens(self, model: str) -> int:
