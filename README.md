@@ -206,15 +206,14 @@ share cache history across sync and async requests. You can also wrap
 The first wrap supplies the configuration for both views.
 
 ```python
+import cacheguardian
 from google import genai
 
-with genai.Client() as sdk:
-    client = cacheguardian.wrap(sdk)
-    async with client.aio as aio:
-        response = await aio.models.generate_content(
-            model="gemini-2.5-flash", contents="How does prompt caching work?",
-            config={"system_instruction": "Answer in one sentence."},
-        )
+client = cacheguardian.wrap(genai.Client())
+response = await client.aio.models.generate_content(
+    model="gemini-2.5-flash", contents="How does prompt caching work?",
+    config={"system_instruction": "Answer in one sentence."},
+)
 ```
 
 When a shared prefix qualifies, the async client awaits `aio.caches.create()`

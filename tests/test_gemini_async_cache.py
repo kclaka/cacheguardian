@@ -164,7 +164,8 @@ async def test_inflight_cancellation_and_failed_promotion_can_retry(tmp_path):
 
 
 async def test_native_cleanup_retains_failed_deletions_for_retry(tmp_path):
-    from google.genai.errors import ClientError
+    class ExpiredCache(Exception):
+        code = 404
 
     sdk = AsyncGenAIClient()
     state = cacheguardian.wrap(sdk)._cacheguardian_state
@@ -172,7 +173,7 @@ async def test_native_cleanup_retains_failed_deletions_for_retry(tmp_path):
     state.provider._registry = registry
     for name in ("cachedContents/a", "cachedContents/b"):
         registry.add(name, MODEL, "session", 300)
-    expired = ClientError(404, {"error": {"message": "cache no longer exists"}})
+    expired = ExpiredCache("cache no longer exists")
     sdk.caches.delete.side_effect = [RuntimeError("unavailable"), None, expired]
     assert state.provider.cleanup_stale_caches(max_age_hours=0) == 0
     sdk.caches.delete.assert_not_called()
