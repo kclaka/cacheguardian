@@ -20,13 +20,20 @@ class CacheProvider(ABC):
         """Return the provider enum value."""
         ...
 
-    @abstractmethod
-    def intercept_request(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
-        """Transform the request before sending to optimize caching.
+    def intercept_request(
+        self, kwargs: dict[str, Any], session: SessionState,
+    ) -> dict[str, Any]:
+        """Prepare a live request, including routing and cache provisioning."""
+        return self.prepare_to_send(self.prepare_request(kwargs, session), session)
 
-        Returns modified request kwargs. The original dict may be mutated.
-        """
+    @abstractmethod
+    def prepare_request(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+        """Apply local prompt transforms without changing the input or session."""
         ...
+
+    def prepare_to_send(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+        """Apply any live-only routing or provider operations to a prepared request."""
+        return kwargs
 
     @abstractmethod
     def extract_metrics(self, response: Any, model: str) -> CacheMetrics:

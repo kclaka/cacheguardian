@@ -43,7 +43,7 @@ class GeminiProvider(CacheProvider):
     def get_provider(self) -> Provider:
         return Provider.GEMINI
 
-    def intercept_request(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+    def prepare_request(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
         """Apply Gemini-specific cache optimizations.
 
         Normalizes kwargs so that system_instruction and tools are inside the
@@ -66,13 +66,15 @@ class GeminiProvider(CacheProvider):
             if tools and isinstance(tools, list):
                 config["tools"] = sort_tools(tools)
 
-        # 2. Check if we should use an existing explicit cache
+        kwargs["config"] = config
+        return kwargs
+
+    def prepare_to_send(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+        config = kwargs["config"]
         if session.gemini_cache_name:
             config["cached_content"] = session.gemini_cache_name
 
-        # 3. Evaluate promotion from implicit to explicit
-        #    Only promote above the explicit threshold (default 32K tokens).
-        #    Below this, implicit caching is free of storage fees and preferred.
+        # Below the explicit threshold, implicit caching is free of storage fees.
         elif self.config.auto_fix and self._gemini_client and session.request_count >= 3:
             token_estimate = self._estimate_tokens(kwargs, config)
             implicit_threshold = self.config.gemini_explicit_threshold
@@ -86,7 +88,6 @@ class GeminiProvider(CacheProvider):
                         session.gemini_cache_name = cache_name
                         config["cached_content"] = cache_name
 
-        kwargs["config"] = config
         return kwargs
 
     def extract_metrics(self, response: Any, model: str) -> CacheMetrics:

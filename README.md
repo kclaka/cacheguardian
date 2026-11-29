@@ -325,7 +325,9 @@ When your next request comes in, it compares segment hashes sequentially. The mo
 
 ## Dry Run Mode
 
-Test whether your prompt would hit the cache — without making an API call.
+Compare a prompt with the wrapped client's local request history. A dry run leaves
+that history intact and skips provider API calls, Gemini cache creation, and custom
+OpenAI routing callbacks.
 
 ```python
 import cacheguardian

@@ -109,13 +109,11 @@ def run_dry_run(client: Any, **request_kwargs: Any) -> DryRunResult:
         model=model,
         system=raw_parts.get("system"),
         tools=raw_parts.get("tools"),
+        persist=False,
     )
 
-    # Apply the same transforms as the real pipeline
-    import copy
-    transformed_kwargs = state.provider.intercept_request(
-        copy.copy(request_kwargs), session,
-    )
+    # Apply the transforms used for fingerprinting without provisioning resources.
+    transformed_kwargs = state.provider.prepare_request(request_kwargs, session)
     transformed_parts = state.provider.extract_request_parts(transformed_kwargs)
 
     # L1 check on transformed data
@@ -133,7 +131,7 @@ def run_dry_run(client: Any, **request_kwargs: Any) -> DryRunResult:
         if w:
             warnings.append(w)
 
-    if session.last_request_kwargs:
+    if session.last_request_kwargs and not l1_result.hit:
         diff_warnings = state.differ.diff(
             session.last_request_kwargs, transformed_kwargs,
             prev_fingerprint=state.l1.get_fingerprint(session.session_id),
