@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from typing import Optional
 
-from cacheguardian.config import CacheGuardConfig
+from cacheguardian.config import CacheGuardConfig, model_snapshot_base
 from cacheguardian.types import ModelRecommendation
 
 # Minimum cacheable tokens per model family (mirrors per-provider _MIN_TOKENS)
@@ -59,9 +58,6 @@ _TIER_LABELS: dict[int, str] = {
     1: "legacy",
 }
 
-# Strip date suffixes like -20250514
-_DATE_SUFFIX = re.compile(r"-\d{8}$")
-
 # Default output token estimate for cost comparison
 _DEFAULT_OUTPUT_ESTIMATE = 500
 
@@ -76,8 +72,7 @@ class ModelAdvisor:
     def _model_family(model: str) -> str:
         """Extract core family: 'claude-sonnet-4-6' -> 'claude-sonnet-4',
         'claude-opus-4-20250514' -> 'claude-opus-4'."""
-        # Strip date suffix first (e.g., -20250514)
-        cleaned = _DATE_SUFFIX.sub("", model)
+        cleaned = model_snapshot_base(model)
         # Strip version digit suffix (e.g., -6 in claude-opus-4-6)
         # Only strip if the second-to-last component is also a digit,
         # indicating a "generation-version" pattern (e.g., 4-6).
