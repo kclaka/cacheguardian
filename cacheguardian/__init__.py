@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from cacheguardian.config import CacheGuardConfig
-from cacheguardian.types import DryRunResult, ModelRecommendation
+from cacheguardian.types import CacheBreakError, DryRunResult, ModelRecommendation
 
 __version__ = "0.3.0"
 

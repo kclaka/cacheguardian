@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 import random
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any, Optional
 
-from cacheguardian.cache.l1 import L1Cache
+from cacheguardian.cache.l1 import L1Cache, L1CheckResult
 from cacheguardian.cache.l2 import L2Cache
 from cacheguardian.config import CacheGuardConfig
 from cacheguardian.core.differ import PromptDiffer
@@ -22,6 +24,7 @@ from cacheguardian.core.logger import (
 from cacheguardian.core.session import SessionTracker
 from cacheguardian.providers.base import CacheProvider
 from cacheguardian.types import (
+    CacheBreakError,
     CacheBreakWarning,
     CacheMetrics,
     DryRunResult,
@@ -124,19 +127,7 @@ def run_dry_run(client: Any, **request_kwargs: Any) -> DryRunResult:
         messages=transformed_parts.get("messages"),
     )
 
-    # Collect warnings
-    warnings: list[CacheBreakWarning] = []
-    if not l1_result.is_first_request:
-        w = l1_result.to_warning()
-        if w:
-            warnings.append(w)
-
-    if session.last_request_kwargs and not l1_result.hit:
-        diff_warnings = state.differ.diff(
-            session.last_request_kwargs, transformed_kwargs,
-            prev_fingerprint=state.l1.get_fingerprint(session.session_id),
-        )
-        warnings.extend(diff_warnings)
+    warnings = _cache_break_warnings(state, session, transformed_parts, l1_result)
 
     # Estimate savings
     estimated_savings = 0.0
@@ -207,10 +198,17 @@ def _wrap_anthropic_sync(client: Any, state: CacheGuardState) -> None:
     if hasattr(client.messages, "stream"):
         original_stream = client.messages.stream
 
+        @contextmanager
+        def strict_stream(**kwargs: Any) -> Iterator[Any]:
+            kwargs, session, result = _pre_request_full(state, kwargs)
+            with original_stream(**kwargs) as stream:
+                _remember_prefix(state, session, kwargs, result)
+                yield stream
+
         def guarded_stream(**kwargs: Any) -> Any:
-            # For streaming, we can still optimize the request but metrics come later
-            kwargs = _pre_request(state, kwargs)
-            return original_stream(**kwargs)
+            if state.config.strict_mode:
+                return strict_stream(**kwargs)
+            return original_stream(**_pre_request(state, kwargs))
 
         client.messages.stream = guarded_stream
 
@@ -285,7 +283,25 @@ def _pre_request(state: CacheGuardState, kwargs: dict[str, Any]) -> dict[str, An
     return state.provider.intercept_request(kwargs, session)
 
 
-def _pre_request_full(state: CacheGuardState, kwargs: dict[str, Any]) -> tuple[dict, SessionState, Any]:
+def _cache_break_warnings(
+    state: CacheGuardState, session: SessionState, parts: dict[str, Any], result: L1CheckResult,
+) -> list[CacheBreakWarning]:
+    if result.is_first_request or result.hit:
+        return []
+    if session.last_request_kwargs is not None:
+        previous = state.provider.extract_request_parts(session.last_request_kwargs)
+        warnings = state.differ.diff(
+            previous, parts, prev_fingerprint=state.l1.get_fingerprint(session.session_id),
+        )
+        if warnings:
+            return warnings
+    warning = result.to_warning()
+    return [warning] if warning else []
+
+
+def _pre_request_full(
+    state: CacheGuardState, kwargs: dict[str, Any],
+) -> tuple[dict[str, Any], SessionState, L1CheckResult]:
     """Full pre-request: transforms + L1 check + diff.
 
     Transforms are applied BEFORE the L1 check so that L1 fingerprints the
@@ -306,7 +322,7 @@ def _pre_request_full(state: CacheGuardState, kwargs: dict[str, Any]) -> tuple[d
     )
 
     # 2. Apply provider-specific transforms FIRST
-    kwargs = state.provider.intercept_request(kwargs, session)
+    kwargs = state.provider.prepare_request(kwargs, session)
 
     # 3. L1 cache check on TRANSFORMED data (what the API will see)
     transformed_parts = state.provider.extract_request_parts(kwargs)
@@ -317,21 +333,12 @@ def _pre_request_full(state: CacheGuardState, kwargs: dict[str, Any]) -> tuple[d
         messages=transformed_parts.get("messages"),
     )
 
-    # 4. Diff against previous request (both are transformed)
-    #    Skip if L1 reports a hit (prefix extension) — no break to report.
-    if session.last_request_kwargs and not l1_result.is_first_request and not l1_result.hit:
-        warnings = state.differ.diff(
-            session.last_request_kwargs,
-            kwargs,
-            prev_fingerprint=state.l1.get_fingerprint(session.session_id),
-        )
-        for w in warnings:
-            log_cache_break(w)
-
-        # Also check L1 warning
-        l1_warning = l1_result.to_warning()
-        if l1_warning and not warnings:
-            log_cache_break(l1_warning)
+    # 4. Check the cached prefix before routing or creating a remote cache.
+    warnings = _cache_break_warnings(state, session, transformed_parts, l1_result)
+    if warnings and state.config.strict_mode:
+        raise CacheBreakError(warnings)
+    for warning in warnings:
+        log_cache_break(warning)
 
     # 5. Model recommendation (gated on log_level and config flag)
     if (state.config.model_recommendations
@@ -339,7 +346,14 @@ def _pre_request_full(state: CacheGuardState, kwargs: dict[str, Any]) -> tuple[d
         max_tokens = kwargs.get("max_tokens")
         _check_model_recommendation(state, model, transformed_parts, max_tokens)
 
-    return kwargs, session, l1_result
+    return state.provider.prepare_to_send(kwargs, session), session, l1_result
+
+
+def _remember_prefix(
+    state: CacheGuardState, session: SessionState, kwargs: dict[str, Any], result: L1CheckResult,
+) -> None:
+    session.last_request_kwargs = kwargs
+    state.l1.update(session.session_id, result.fingerprint)
 
 
 def _post_request(
@@ -370,10 +384,7 @@ def _post_request(
         system=parts.get("system"),
         tools=parts.get("tools"),
     )
-    session.last_request_kwargs = kwargs
-
-    # Update L1 cache
-    state.l1.update(session.session_id, l1_result.fingerprint)
+    _remember_prefix(state, session, kwargs, l1_result)
 
     # Update L2 if available
     if state.l2.available and l1_result.fingerprint:
