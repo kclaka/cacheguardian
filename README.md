@@ -397,7 +397,10 @@ client = cacheguardian.wrap(
 
 ### Pricing Overrides
 
-CacheGuardian ships with default pricing tables for all supported models. If prices change, override them:
+CacheGuardian looks up exact model prices first. Dated and numbered snapshots
+inherit the rate for their model variant. For example, a dated `gpt-4o-mini`
+snapshot uses the configured mini rate. An unrecognized model reports zero
+estimated cost until you supply a price in `pricing_overrides`.
 
 ```python
 from cacheguardian.config import PricingConfig

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
@@ -96,6 +97,13 @@ ALL_PRICING: dict[str, dict[str, PricingConfig]] = {
     "gemini": GEMINI_PRICING,
 }
 
+_SNAPSHOT_SUFFIX = re.compile(r"-(?:\d{8}|\d{4}-\d{2}-\d{2}|\d{3})\Z")
+
+
+def model_snapshot_base(model: str) -> str:
+    """Remove a dated or numbered snapshot suffix, preserving the model variant."""
+    return _SNAPSHOT_SUFFIX.sub("", model.removesuffix("-latest"))
+
 
 @dataclass
 class CacheGuardConfig:
@@ -165,10 +173,17 @@ class CacheGuardConfig:
         if model in defaults:
             return defaults[model]
 
-        # Fuzzy match: try prefix matching for versioned model names
-        for key, pricing in {**defaults, **overrides}.items():
-            if model.startswith(key) or key.startswith(model):
-                return pricing
+        prices = {**defaults, **overrides}
+        base = model_snapshot_base(model)
+        if base in prices:
+            return prices[base]
+
+        # Some tables list only dated snapshots. A bare alias can use that
+        # rate when every registered snapshot of the same model agrees.
+        if model.removesuffix("-latest") == base:
+            snapshots = [rate for key, rate in prices.items() if model_snapshot_base(key) == base]
+            if snapshots and all(rate == snapshots[0] for rate in snapshots):
+                return snapshots[0]
 
         # Return zero pricing if model unknown (metrics still work, costs show 0)
         return PricingConfig()
