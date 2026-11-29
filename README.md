@@ -158,12 +158,16 @@ response = client.chat.completions.create(
 ```python
 import cacheguardian
 from google import genai
+from google.genai import types
 
 client = cacheguardian.wrap(genai.Client())
 
 response = client.models.generate_content(
     model="gemini-2.5-flash",
-    system_instruction="You are an expert analyst.",
+    config=types.GenerateContentConfig(
+        system_instruction="You are an expert analyst.",
+        max_output_tokens=256,
+    ),
     contents=[{"role": "user", "parts": [{"text": "Summarize this document."}]}],
 )
 ```
