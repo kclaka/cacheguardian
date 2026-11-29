@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import random
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from cacheguardian.middleware.interceptor import (
@@ -11,6 +13,7 @@ from cacheguardian.middleware.interceptor import (
     _GUARD_ATTR,
     _post_request,
     _pre_request_full,
+    _remember_prefix,
 )
 from cacheguardian.types import Provider
 
@@ -42,6 +45,18 @@ def _wrap_anthropic_async(client: Any, state: CacheGuardState) -> None:
         return await _run_async_pipeline(state, kwargs, original_create)
 
     client.messages.create = guarded_create
+
+    if state.config.strict_mode and hasattr(client.messages, "stream"):
+        original_stream = client.messages.stream
+
+        @asynccontextmanager
+        async def guarded_stream(**kwargs: Any) -> AsyncIterator[Any]:
+            kwargs, session, result = await asyncio.to_thread(_pre_request_full, state, kwargs)
+            async with original_stream(**kwargs) as stream:
+                _remember_prefix(state, session, kwargs, result)
+                yield stream
+
+        client.messages.stream = guarded_stream
 
 
 def _wrap_openai_async(client: Any, state: CacheGuardState) -> None:

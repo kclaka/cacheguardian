@@ -376,7 +376,7 @@ client = cacheguardian.wrap(
     # TTL strategy for Anthropic
     ttl_strategy="auto",            # "auto" | "5m" | "1h" — default: "auto"
 
-    # Strict mode: raise exceptions instead of warnings on cache breaks
+    # Raise CacheBreakError before sending a request with a changed prefix
     strict_mode=False,              # default: False
 
     # Logging verbosity
@@ -400,6 +400,18 @@ client = cacheguardian.wrap(
     privacy_jitter_mode="fixed",    # "fixed" | "adaptive" — default: "fixed"
 )
 ```
+
+### Strict mode
+
+Set `strict_mode=True` to reject edits to an established prompt prefix before
+sending a wrapped request. The first request, an exact repeat, and new messages
+appended to the previous history are allowed. CacheGuardian groups history by
+provider, model, and system prompt, so a different model or system prompt starts
+its own session.
+
+Catch `cacheguardian.CacheBreakError` and inspect `error.warnings` for the cause.
+The next request is compared with the last accepted prefix. You can also call
+`dry_run()` to inspect the same warnings before sending.
 
 ### Pricing Overrides
 
