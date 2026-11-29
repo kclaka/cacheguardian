@@ -233,3 +233,35 @@ class DryRunResult:
     warnings: list[CacheBreakWarning] = field(default_factory=list)
     fingerprint: Optional[Fingerprint] = None
     model_recommendation: Optional[ModelRecommendation] = None
+
+
+@dataclass(frozen=True)
+class UsageTotals:
+    """Recorded requests, input and output tokens, and estimated costs in USD."""
+
+    request_count: int
+    total_input_tokens: int
+    cached_tokens: int
+    cache_write_tokens: int
+    uncached_tokens: int
+    output_tokens: int
+    cache_hit_rate: float
+    estimated_cost_actual: float
+    estimated_cost_without_cache: float
+    estimated_savings: float
+
+
+@dataclass(frozen=True)
+class SessionUsage:
+    session_id: str
+    provider: Provider
+    model: str
+    totals: UsageTotals
+
+
+@dataclass(frozen=True)
+class UsageReport:
+    """A point-in-time snapshot of one wrapped client and its recorded sessions."""
+
+    totals: UsageTotals
+    sessions: tuple[SessionUsage, ...]

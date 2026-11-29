@@ -23,7 +23,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from cacheguardian.config import CacheGuardConfig
-from cacheguardian.types import CacheBreakError, DryRunResult, ModelRecommendation
+from cacheguardian.types import CacheBreakError, DryRunResult, ModelRecommendation, UsageReport
 
 __version__ = "0.3.0"
 
@@ -62,6 +62,20 @@ def dry_run(client: Any, **request_kwargs: Any) -> DryRunResult:
     """
     from cacheguardian.middleware.interceptor import run_dry_run
     return run_dry_run(client, **request_kwargs)
+
+
+def usage(client: Any) -> UsageReport:
+    """Return an immutable usage snapshot for a wrapped sync or async client.
+
+    Includes aggregate and per-session request counts, token counts, the
+    token-weighted cache hit rate and estimated USD costs and savings.
+    """
+    from cacheguardian.middleware.interceptor import CacheGuardState, _GUARD_ATTR
+
+    state = getattr(client, _GUARD_ATTR, None)
+    if not isinstance(state, CacheGuardState):
+        raise ValueError("usage() requires a client wrapped with cacheguardian.wrap().")
+    return state.sessions.usage()
 
 
 def recommend(
