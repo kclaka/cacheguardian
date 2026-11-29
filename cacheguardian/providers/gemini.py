@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import copy
+import inspect
 import logging
 from typing import Any, Optional
 
@@ -63,7 +65,7 @@ class GeminiProvider(CacheProvider):
         # 1. Sort tools if present (Gemini uses function declarations)
         if self.config.auto_fix:
             tools = config.get("tools")
-            if tools and isinstance(tools, list):
+            if isinstance(tools, list) and tools and all(isinstance(tool, dict) for tool in tools):
                 config["tools"] = sort_tools(tools)
 
         kwargs["config"] = config
@@ -98,17 +100,13 @@ class GeminiProvider(CacheProvider):
 
         Handles both top-level kwargs and config-based format (SDK v1.x).
         """
-        config = kwargs.get("config", {})
-        if isinstance(config, dict):
-            system = config.get("system_instruction") or kwargs.get("system_instruction")
-            tools = config.get("tools") or kwargs.get("tools")
-        else:
-            system = getattr(config, "system_instruction", None) or kwargs.get("system_instruction")
-            tools = getattr(config, "tools", None) or kwargs.get("tools")
+        config = self._get_config_dict(kwargs)
+        system = config.get("system_instruction", kwargs.get("system_instruction"))
+        tools = config.get("tools", kwargs.get("tools"))
         return {
             "model": kwargs.get("model", ""),
-            "system": system,
-            "tools": tools,
+            "system": _fingerprint_value(system),
+            "tools": _fingerprint_value(tools),
             "messages": kwargs.get("contents"),
         }
 
@@ -150,7 +148,13 @@ class GeminiProvider(CacheProvider):
             return {}
         if isinstance(config, dict):
             return dict(config)
-        # Convert config object to dict (e.g., GenerateContentConfig)
+        # GenerateContentConfig is a Pydantic model. Keep the original Python
+        # values because the SDK uses schema classes and callable tools at runtime.
+        fields_set = getattr(config, "model_fields_set", None)
+        if fields_set is not None:
+            return {name: value for name, value in config if value is not None or name in fields_set}
+
+        # Retain support for dataclass config objects.
         result = {}
         for field_name in getattr(type(config), "__dataclass_fields__", {}):
             val = getattr(config, field_name, None)
@@ -228,3 +232,23 @@ class GeminiProvider(CacheProvider):
         elif isinstance(contents, list):
             total_chars += len(str(contents))
         return total_chars // 4
+
+
+def _fingerprint_value(value: Any) -> Any:
+    """Describe Gemini prompt fields for hashing while keeping SDK arguments intact."""
+    if isinstance(value, (list, tuple)):
+        return [_fingerprint_value(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _fingerprint_value(item) for key, item in value.items()}
+    if isinstance(value, bytes):
+        return base64.urlsafe_b64encode(value).decode("ascii")
+    dump = getattr(value, "model_dump", None)
+    if callable(dump) and not isinstance(value, type):
+        return dump(mode="json", exclude_none=True)
+    if inspect.isfunction(value) or inspect.ismethod(value):
+        return {
+            "name": value.__name__,
+            "description": inspect.getdoc(value),
+            "signature": str(inspect.signature(value)),
+        }
+    return value
