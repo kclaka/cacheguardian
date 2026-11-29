@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from typing import Any, Optional
 
@@ -34,6 +35,10 @@ class CacheProvider(ABC):
     def prepare_to_send(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
         """Apply any live-only routing or provider operations to a prepared request."""
         return kwargs
+
+    async def prepare_to_send_async(self, kwargs: dict[str, Any], session: SessionState) -> dict[str, Any]:
+        """Prepare an async send, keeping synchronous provider work off the event loop."""
+        return await asyncio.to_thread(self.prepare_to_send, kwargs, session)
 
     @abstractmethod
     def extract_metrics(self, response: Any, model: str) -> CacheMetrics:

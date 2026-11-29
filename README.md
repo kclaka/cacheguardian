@@ -200,7 +200,25 @@ response = await client.messages.create(
 )
 ```
 
-Works with `AsyncAnthropic`, `AsyncOpenAI`, and Gemini's async methods.
+You can wrap `AsyncOpenAI` the same way. For Gemini, wrap the parent client to
+share cache history across sync and async requests. You can also wrap
+`client.aio` directly in an async-only application.
+The first wrap supplies the configuration for both views.
+
+```python
+import cacheguardian
+from google import genai
+
+client = cacheguardian.wrap(genai.Client())
+response = await client.aio.models.generate_content(
+    model="gemini-2.5-flash", contents="How does prompt caching work?",
+    config={"system_instruction": "Answer in one sentence."},
+)
+```
+
+When a shared prefix qualifies, the async client awaits `aio.caches.create()`
+and sends the cache name with the remaining turns. Concurrent requests can
+continue with their full prompts while the cache is being created.
 
 ---
 
@@ -550,7 +568,10 @@ cleaned = provider.cleanup_stale_caches(max_age_hours=2.0)
 print(f"Cleaned {cleaned} orphaned caches")
 ```
 
-The registry is written to `~/.cache/cacheguardian/gemini_registry.json` on every cache creation. On next startup, any caches not accessed within the threshold are automatically deleted.
+For an async client, use `await provider.cleanup_stale_caches_async(max_age_hours=2.0)`.
+Cache names are recorded in `~/.cache/cacheguardian/gemini_registry.json` on
+creation. Startup cleanup removes each registry entry after Gemini confirms that
+the cache was deleted or has already expired.
 
 ---
 

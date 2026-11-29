@@ -42,9 +42,12 @@ def test_cold_preview_does_not_register_a_session_or_derive_a_routing_key():
     assert state.sessions.active_sessions[0].request_count == 1
 
 
-def test_preview_of_a_warm_gemini_session_cannot_create_an_explicit_cache(monkeypatch):
+def test_preview_of_a_warm_gemini_session_cannot_create_an_explicit_cache(monkeypatch, tmp_path):
+    from cacheguardian.persistence.cache_registry import CacheRegistry
+
     client = cacheguardian.wrap(GenAIClient(), gemini_explicit_threshold=1024)
     state = client._cacheguardian_state
+    state.provider._registry = CacheRegistry(str(tmp_path / "registry.json"))
     create_cache = Mock(return_value="cachedContents/test")
     monkeypatch.setattr(state.provider, "_create_explicit_cache", create_cache)
     request = {
