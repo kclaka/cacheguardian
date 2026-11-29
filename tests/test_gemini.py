@@ -47,8 +47,7 @@ class TestGeminiProvider:
         # After intercept, tools are moved into config dict (SDK v1.x format)
         assert result["config"]["tools"][0]["name"] == "a"
 
-    def test_reuse_existing_cache(self):
-        """If session has a gemini_cache_name, it should be used."""
+    def test_legacy_cache_name_requires_a_verified_prefix(self):
         kwargs = {
             "model": "gemini-2.5-flash",
             "config": {},
@@ -56,7 +55,8 @@ class TestGeminiProvider:
         }
         session = _make_session(gemini_cache_name="cache/abc123")
         result = self.provider.intercept_request(kwargs, session)
-        assert result["config"]["cached_content"] == "cache/abc123"
+        assert "cached_content" not in result["config"]
+        assert result["contents"] == kwargs["contents"]
 
     def test_no_promotion_without_client(self):
         """Without a gemini_client, no promotion should happen."""

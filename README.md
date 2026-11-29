@@ -177,7 +177,7 @@ response = client.models.generate_content(
 | Optimization | What it does |
 |---|---|
 | Normalizes kwargs | Moves `system_instruction` and `tools` into `config` dict for SDK v1.x compatibility |
-| Implicit to Explicit promotion | Creates a `CachedContent` object when the cost-benefit math says it saves money |
+| Implicit to explicit promotion | Caches reusable system instructions, declarative tools, and matching earlier turns when the shared prefix justifies storage. Each use verifies the model and prefix, then sends the remaining turns. |
 | TTL optimization | Calculates optimal TTL from your request frequency to minimize storage costs |
 | Zombie cache cleanup | Persists a cache registry to disk — cleans up orphaned caches even after crashes |
 | Storage cost tracking | Tracks Gemini's per-hour storage fees separately so you see real ROI |
