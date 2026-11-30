@@ -49,6 +49,8 @@ requires_openai = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 
 GEMINI_LIVE_MODEL = "gemini-3.8-flash"
+# Gemini's output limit includes thinking tokens as well as the visible reply.
+GEMINI_MAX_OUTPUT_TOKENS = 512
 # Synthetic rates per million tokens for assertions on reported usage.
 GEMINI_TEST_PRICING = {
     "gemini": {GEMINI_LIVE_MODEL: PricingConfig(base_input=1.0, cache_read=0.25, output=2.0)},
@@ -145,6 +147,18 @@ OPENAI_TOOLS = [
         },
     },
 ]
+
+
+def _gemini_sdk_client():
+    from google import genai
+
+    http_options = {}
+    # Older SDK versions have no configurable retry policy.
+    if "retry_options" in genai.types.HttpOptions.model_fields:
+        http_options["retry_options"] = {
+            "attempts": 3, "initial_delay": 5, "http_status_codes": [503],
+        }
+    return genai.Client(api_key=GEMINI_KEY, http_options=http_options)
 
 
 def _get_state(client):
@@ -536,12 +550,10 @@ class TestGeminiLive:
     MODEL = GEMINI_LIVE_MODEL
 
     def _make_client(self, **kwargs):
-        from google import genai
-
         defaults = dict(auto_fix=True, log_level="DEBUG", model_recommendations=True)
         defaults.update(kwargs)
         return cacheguardian.wrap(
-            genai.Client(api_key=GEMINI_KEY),
+            _gemini_sdk_client(),
             **defaults,
         )
 
@@ -553,7 +565,7 @@ class TestGeminiLive:
         """
         return dict(
             model=self.MODEL,
-            config={"max_output_tokens": 256},
+            config={"max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS},
             system_instruction=system,
             contents=[{"role": "user", "parts": [{"text": user_message}]}],
         )
@@ -610,7 +622,7 @@ class TestGeminiLive:
         # Turn 1
         r1 = client.models.generate_content(
             model=self.MODEL,
-            config={"max_output_tokens": 256},
+            config={"max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS},
             system_instruction=LARGE_SYSTEM,
             contents=[{"role": "user", "parts": [{"text": "What is Python?"}]}],
         )
@@ -621,7 +633,7 @@ class TestGeminiLive:
 
         r2 = client.models.generate_content(
             model=self.MODEL,
-            config={"max_output_tokens": 256},
+            config={"max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS},
             system_instruction=LARGE_SYSTEM,
             contents=[
                 genai_types.Content(role="user", parts=[genai_types.Part(text="What is Python?")]),
@@ -656,7 +668,7 @@ class TestGeminiLive:
 
         r1 = client.models.generate_content(
             model=self.MODEL,
-            config={"max_output_tokens": 256},
+            config={"max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS},
             system_instruction="You are helpful.",
             tools=gemini_tools,
             contents=[{"role": "user", "parts": [{"text": "Hi"}]}],
@@ -713,7 +725,7 @@ class TestGeminiLive:
         # Request with system A
         client.models.generate_content(
             model=self.MODEL,
-            config={"max_output_tokens": 256},
+            config={"max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS},
             system_instruction=LARGE_SYSTEM,
             contents=[{"role": "user", "parts": [{"text": "Hi"}]}],
         )
@@ -721,7 +733,7 @@ class TestGeminiLive:
         # Request with system B — different session
         client.models.generate_content(
             model=self.MODEL,
-            config={"max_output_tokens": 256},
+            config={"max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS},
             system_instruction=LARGE_SYSTEM + "\nRespond only in Spanish.",
             contents=[{"role": "user", "parts": [{"text": "Hi"}]}],
         )
@@ -774,7 +786,7 @@ class TestGeminiLive:
             contents=[{"role": "user", "parts": [{"text": "Say hi."}]}],
             config={
                 "system_instruction": "You are a friendly bot.",
-                "max_output_tokens": 30,
+                "max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS,
             },
         )
         assert response.text
@@ -815,14 +827,13 @@ class TestCrossProvider:
     def test_independent_sessions_per_provider(self):
         """Each provider maintains its own session state."""
         import anthropic
-        from google import genai
 
         client_a = cacheguardian.wrap(
             anthropic.Anthropic(api_key=ANTHROPIC_KEY),
             log_level="DEBUG",
         )
         client_g = cacheguardian.wrap(
-            genai.Client(api_key=GEMINI_KEY),
+            _gemini_sdk_client(),
             log_level="DEBUG",
         )
 
@@ -837,7 +848,7 @@ class TestCrossProvider:
             model=GEMINI_LIVE_MODEL,
             system_instruction="You are helpful.",
             contents=[{"role": "user", "parts": [{"text": "Hi"}]}],
-            config={"max_output_tokens": 30},
+            config={"max_output_tokens": GEMINI_MAX_OUTPUT_TOKENS},
         )
 
         state_a = _get_state(client_a)
