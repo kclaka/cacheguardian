@@ -152,12 +152,13 @@ OPENAI_TOOLS = [
 def _gemini_sdk_client():
     from google import genai
 
-    http_options = {}
+    # Bound each live request while the provider is under load (milliseconds).
+    http_options = genai.types.HttpOptions(timeout=120_000)
     # Older SDK versions have no configurable retry policy.
     if "retry_options" in genai.types.HttpOptions.model_fields:
-        http_options["retry_options"] = {
-            "attempts": 3, "initial_delay": 5, "http_status_codes": [503],
-        }
+        http_options.retry_options = genai.types.HttpRetryOptions(
+            attempts=3, initial_delay=5, http_status_codes=[503],
+        )
     return genai.Client(api_key=GEMINI_KEY, http_options=http_options)
 
 
