@@ -21,6 +21,7 @@ import pytest
 from dotenv import load_dotenv
 
 import cacheguardian
+from cacheguardian.config import PricingConfig
 from cacheguardian.types import ModelRecommendation
 
 load_dotenv()
@@ -46,6 +47,12 @@ requires_openai = pytest.mark.skipif(
 # ---------------------------------------------------------------------------
 # Shared fixtures & helpers
 # ---------------------------------------------------------------------------
+
+GEMINI_LIVE_MODEL = "gemini-3.8-flash"
+# Synthetic rates per million tokens for assertions on reported usage.
+GEMINI_TEST_PRICING = {
+    "gemini": {GEMINI_LIVE_MODEL: PricingConfig(base_input=1.0, cache_read=0.25, output=2.0)},
+}
 
 # A system prompt large enough to exceed Sonnet's 1,024-token cache threshold.
 # Anthropic's tokenizer is efficient — we need ~8,000+ chars to reliably exceed
@@ -518,7 +525,7 @@ class TestAnthropicLive:
 
 @requires_gemini
 class TestGeminiLive:
-    """Live tests against the Gemini API (gemini-2.5-flash).
+    """Live tests against the Gemini API.
 
     Gemini SDK v1.x format: generate_content(model, contents, config)
     where system_instruction and tools go inside config.
@@ -526,7 +533,7 @@ class TestGeminiLive:
     top-level kwargs and normalizes them into config before the SDK call.
     """
 
-    MODEL = "gemini-2.5-flash"
+    MODEL = GEMINI_LIVE_MODEL
 
     def _make_client(self, **kwargs):
         from google import genai
@@ -546,7 +553,7 @@ class TestGeminiLive:
         """
         return dict(
             model=self.MODEL,
-            config={"max_output_tokens": 256},  # Gemini 2.5 uses thinking tokens
+            config={"max_output_tokens": 256},
             system_instruction=system,
             contents=[{"role": "user", "parts": [{"text": user_message}]}],
         )
@@ -571,7 +578,7 @@ class TestGeminiLive:
 
     def test_implicit_caching(self):
         """Repeated requests should benefit from Gemini's implicit caching."""
-        client = self._make_client()
+        client = self._make_client(pricing_overrides=GEMINI_TEST_PRICING)
         kwargs = self._make_request_kwargs("What is 2+2?")
 
         # Request 1
@@ -684,7 +691,7 @@ class TestGeminiLive:
 
     def test_session_metrics(self):
         """Session should accumulate metrics across multiple Gemini requests."""
-        client = self._make_client()
+        client = self._make_client(pricing_overrides=GEMINI_TEST_PRICING)
 
         for i in range(3):
             kwargs = self._make_request_kwargs(f"What is {i + 1} + {i + 1}?")
@@ -827,7 +834,7 @@ class TestCrossProvider:
             messages=[{"role": "user", "content": "Hi"}],
         )
         client_g.models.generate_content(
-            model="gemini-2.5-flash",
+            model=GEMINI_LIVE_MODEL,
             system_instruction="You are helpful.",
             contents=[{"role": "user", "parts": [{"text": "Hi"}]}],
             config={"max_output_tokens": 30},
